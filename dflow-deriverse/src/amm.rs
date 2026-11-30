@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use drv_models::state::{
     instrument::InstrAccountHeader,
     types::{CappedI64, OrderSide},
@@ -24,16 +24,6 @@ impl DeriverseAmm {
             df: instr_header.dec_factor as f64,
             rdf: 1f64 / instr_header.dec_factor as f64,
         }
-    }
-
-    fn trade_sum<T: Into<i64>, U: Into<i64>>(&self, a: T, b: U) -> Result<CappedI64> {
-        let sum = (a.into() as f64 * b.into() as f64) * self.rdf;
-
-        if sum.is_sign_negative() || sum.is_nan() {
-            bail!("ArithmeticOverflow")
-        }
-
-        CappedI64::new_checked(sum as i64)
     }
 
     pub fn get_amm_qty(&self, price: i64, side: OrderSide) -> Result<CappedI64> {
@@ -100,14 +90,26 @@ impl DeriverseAmm {
                 }
             }
             OrderSide::Ask => {
-                let new_tokens = self.a_tokens.value - traded_qty;
-                if new_tokens <= 0 {
+                let new_a_tokens = (self.a_tokens.value - traded_qty) as i128;
+                if new_a_tokens <= 0 {
                     0
                 } else {
-                    (self.k / new_tokens as i128)
+                    let mut sum_i128 = self.k / new_a_tokens;
+
+                    if sum_i128 * new_a_tokens != self.k {
+                        sum_i128 += 1;
+                    }
+
+                    let mut sum = sum_i128
                         .checked_sub(self.b_tokens.value as i128)
                         .ok_or(anyhow!("Arithmetic overflow"))?
-                        .max(0) as i64
+                        .max(0) as i64;
+
+                    if sum > 0 && (new_a_tokens * (self.b_tokens.value + sum) as i128) < self.k {
+                        sum += 1;
+                    }
+
+                    sum
                 }
             }
         })
